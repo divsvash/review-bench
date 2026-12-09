@@ -13,6 +13,7 @@ that record and its hash. There is no per-reviewer oracle re-execution.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -43,9 +44,14 @@ from reviewbench.domain.types import Category, Defect
 from reviewbench.match import match
 from reviewbench.metrics import compute_case_metrics, compute_pooled_metrics
 from reviewbench.normalize import normalize
+from reviewbench.canon import canonical_json
 from reviewbench.run_record import RunRecordStore
 
 SCHEMA_VERSION = "1.0"
+# Identity recorded when no adapter instance could be constructed to
+# supply one. Documented sentinel — never invented per-run.
+UNAVAILABLE_REVIEWER_ID = "unavailable"
+UNAVAILABLE_ADAPTER_VERSION = "unavailable"
 _CAMPAIGN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 
@@ -120,6 +126,62 @@ def _oracle_entry(result, expected_pass: bool, case_id: str) -> dict:
     }
 
 
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _input_manifest(
+    *,
+    dataset_root: Path,
+    private_dir: Path,
+    case_ids: list[str],
+    expectations: dict[str, PrivateExpectation],
+) -> dict:
+    """Canonical manifest of every input the oracle campaign depends on."""
+    cases: dict[str, dict[str, str]] = {}
+    for case_id in case_ids:
+        case_dir = Path(dataset_root) / "cases" / case_id
+        meta = json.loads((case_dir / "meta.json").read_text(encoding="utf-8"))
+        entry: dict[str, str] = {}
+        for name in ("diff.patch", "pr_description.txt", "meta.json"):
+            entry[name] = _sha256_file(case_dir / name)
+        for filename in meta["files"]:
+            entry[f"base/{filename}"] = _sha256_file(case_dir / "base" / filename)
+            entry[f"head/{filename}"] = _sha256_file(case_dir / "head" / filename)
+        cases[case_id] = entry
+    oracle_files = sorted({expectations[cid].oracle_test_file for cid in case_ids})
+    return {
+        "registry.jsonl": _sha256_file(Path(dataset_root) / "registry.jsonl"),
+        "ground_truth.json": _sha256_file(
+            Path(private_dir) / "ground_truth" / "ground_truth.json"
+        ),
+        "cases": cases,
+        "oracle_tests": {
+            name: _sha256_file(Path(private_dir) / "oracle_tests" / name)
+            for name in oracle_files
+        },
+    }
+
+
+def _manifest_digest(manifest: dict) -> str:
+    return hashlib.sha256(canonical_json(manifest)).hexdigest()
+
+
+def _flatten_manifest(manifest: dict, prefix: str = "") -> dict[str, str]:
+    flat: dict[str, str] = {}
+    for key, value in manifest.items():
+        path = f"{prefix}{key}" if not prefix else f"{prefix}.{key}"
+        if isinstance(value, dict):
+            flat.update(_flatten_manifest(value, path))
+        else:
+            flat[path] = value
+    return flat
+
+
 def ensure_oracle_campaign(
     *,
     campaign_id: str,
@@ -131,17 +193,16 @@ def ensure_oracle_campaign(
 ) -> dict:
     """Run (once) and persist the per-campaign oracle verification.
 
-    Idempotent per campaign_id: an existing campaign record is read
-    back (hash-verified by the store) and reused without re-execution.
-    Any mismatch raises before anything is persisted.
+    Idempotent per campaign_id *for identical inputs*: an existing
+    campaign record is read back (hash-verified by the store) and
+    reused only if the recomputed canonical input manifest (registry,
+    every case file, ground truth, every oracle test) exactly matches
+    the stored manifest. Any difference rejects reuse loudly — the
+    existing campaign is never silently rerun or replaced. Any oracle
+    mismatch raises before anything is persisted.
     """
     _validate_campaign_id(campaign_id)
     run_id = f"r_oracle_{campaign_id}"
-    if store.exists(run_id):
-        existing = store.read(run_id)
-        if existing.get("record_type") != "oracle_campaign":
-            raise BenchmarkAbortError(f"run_id {run_id} exists but is not an oracle campaign")
-        return existing
     if expectations is None:
         expectations = load_private_expectations(private_dir)
     case_ids = load_case_ids(dataset_root)
@@ -149,6 +210,30 @@ def ensure_oracle_campaign(
         raise BenchmarkAbortError(
             f"ground truth cases {sorted(expectations)} != registry {case_ids}"
         )
+    manifest = _input_manifest(
+        dataset_root=Path(dataset_root),
+        private_dir=Path(private_dir),
+        case_ids=case_ids,
+        expectations=expectations,
+    )
+    if store.exists(run_id):
+        existing = store.read(run_id)
+        if existing.get("record_type") != "oracle_campaign":
+            raise BenchmarkAbortError(f"run_id {run_id} exists but is not an oracle campaign")
+        stored = existing.get("input_manifest")
+        if stored != manifest:
+            stored_flat = _flatten_manifest(stored) if isinstance(stored, dict) else {}
+            current_flat = _flatten_manifest(manifest)
+            differing = sorted(
+                k for k in set(stored_flat) | set(current_flat)
+                if stored_flat.get(k) != current_flat.get(k)
+            )
+            raise BenchmarkAbortError(
+                f"oracle campaign {campaign_id} inputs differ from the stored "
+                f"campaign (changed: {', '.join(differing) or 'manifest missing'}); "
+                "refusing reuse — use a new campaign_id"
+            )
+        return existing
     entries: list[dict] = []
     for case_id in case_ids:
         exp = expectations[case_id]
@@ -168,6 +253,8 @@ def ensure_oracle_campaign(
         "schema_version": SCHEMA_VERSION,
         "campaign_id": campaign_id,
         "backend": "local-subprocess",
+        "input_manifest": manifest,
+        "input_manifest_sha256": _manifest_digest(manifest),
         "oracle_results": entries,
         "supersedes": None,
     }
@@ -299,12 +386,78 @@ def run_session(config: SessionConfig, adapter_factory: Callable[[], ReviewerAda
     for index, case_id in enumerate(schedule.order):
         exp = expectations[case_id]
         case_input = load_case(config.dataset_root, case_id)
-        adapter = adapter_factory()  # fresh instance per case: stateless
-        reviewer_id = adapter.reviewer_id
-        adapter_version = adapter.adapter_version
-        run_id = f"r_{config.campaign_id}_{reviewer_id}_{case_id}"
         started = config.clock()
-        result: AdapterResult = adapter.review(case_input, budget)
+        rid: object = UNAVAILABLE_REVIEWER_ID
+        ver: object = UNAVAILABLE_ADAPTER_VERSION
+        result: AdapterResult
+        try:
+            adapter = adapter_factory()  # fresh instance per case: stateless
+            rid = getattr(adapter, "reviewer_id", None)
+            ver = getattr(adapter, "adapter_version", None)
+            if not isinstance(rid, str) or not rid or not isinstance(ver, str) or not ver:
+                raise ValueError(
+                    "adapter must expose non-empty reviewer_id and adapter_version"
+                )
+            if reviewer_id is not None and (rid != reviewer_id or ver != adapter_version):
+                raise BenchmarkAbortError(
+                    f"adapter identity changed mid-session on case {case_id}: "
+                    f"expected reviewer_id={reviewer_id!r} adapter_version={adapter_version!r}, "
+                    f"got reviewer_id={rid!r} adapter_version={ver!r}"
+                )
+            if reviewer_id is None:
+                reviewer_id = rid
+                adapter_version = ver
+            result = adapter.review(case_input, budget)
+            if not isinstance(result, AdapterResult):
+                raise TypeError(
+                    f"adapter.review must return AdapterResult, got {type(result).__name__}"
+                )
+        except Exception as exc:
+            finished = config.clock()
+            duration = (finished - started).total_seconds()
+            rec_rid = rid if isinstance(rid, str) and rid else (reviewer_id or UNAVAILABLE_REVIEWER_ID)
+            rec_ver = ver if isinstance(ver, str) and ver else (adapter_version or UNAVAILABLE_ADAPTER_VERSION)
+            failure = {
+                "record_type": "case_run",
+                "run_id": f"r_{config.campaign_id}_{rec_rid}_{case_id}",
+                "schema_version": SCHEMA_VERSION,
+                "campaign_id": config.campaign_id,
+                "reviewer_id": rec_rid,
+                "adapter_version": rec_ver,
+                "case_id": case_id,
+                "presentation_index": index,
+                "presentation_order": list(schedule.order),
+                "schedule_seed": schedule.seed,
+                "schedule_algorithm": schedule.algorithm,
+                "python_version": schedule.python_version,
+                "started_at": started.isoformat(),
+                "finished_at": finished.isoformat(),
+                "execution": {
+                    "status": "crash",
+                    "budget_timeout_seconds": (
+                        None if budget.timeout_seconds is None else f"{budget.timeout_seconds:.6f}"
+                    ),
+                    "duration_seconds": f"{duration:.6f}",
+                    "detail": f"{type(exc).__name__}: {exc}",
+                    "metadata": {},
+                },
+                "oracle_campaign_run_id": campaign_run_id,
+                "oracle_campaign_record_hash": campaign_hash,
+                "oracle_case_result": oracle_by_case[case_id],
+                "supersedes": None,
+                "scored": False,
+                "raw_output": "",
+                "parse_error": None,
+                "valid_findings": [],
+                "malformed_records": [],
+                "match_result": None,
+                "metrics": None,
+            }
+            config.store.write(failure)
+            raise BenchmarkAbortError(
+                f"adapter execution failed on case {case_id}: {type(exc).__name__}: {exc}"
+            ) from exc
+        run_id = f"r_{config.campaign_id}_{reviewer_id}_{case_id}"
         finished = config.clock()
         duration = (finished - started).total_seconds()
 

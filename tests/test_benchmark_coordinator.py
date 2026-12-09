@@ -176,13 +176,77 @@ def test_duplicate_session_refused_and_campaign_reused(tmp_path):
     dataset, private, store = _world(tmp_path)
     cfg = _config(tmp_path, dataset, private, store)
     run_session(cfg, AlwaysFlagNothing)
-    # Corrupt the oracle file: a second session must reuse the persisted
-    # campaign (not re-execute), then refuse the duplicate case run.
-    (private / "oracle_tests" / "seeded_oracle_test.py").write_text("garbage(((")
+    # Unchanged inputs: the persisted campaign is reused (its results
+    # are identical, not re-executed), then the duplicate case run is
+    # refused by the write-once store.
     cfg2 = _config(tmp_path, dataset, private, store)
     with pytest.raises(RunRecordAlreadyExistsError):
         run_session(cfg2, AlwaysFlagNothing)
     assert len(store.list_run_ids()) == 5
+
+
+def test_campaign_manifest_reuse_and_changed_input_rejection(tmp_path):
+    import hashlib
+
+    from reviewbench.benchmark.coordinator import ensure_oracle_campaign
+    from reviewbench.canon import canonical_json
+
+    dataset, private, store = _world(tmp_path)
+    first = ensure_oracle_campaign(
+        campaign_id="camp1", dataset_root=dataset, private_dir=private, store=store
+    )
+    assert first["input_manifest_sha256"] == hashlib.sha256(
+        canonical_json(first["input_manifest"])
+    ).hexdigest()
+    assert first["input_manifest"]["cases"][SEEDED]["head/calc.py"]
+
+    # Unchanged inputs: exact reuse, same hash and results.
+    second = ensure_oracle_campaign(
+        campaign_id="camp1", dataset_root=dataset, private_dir=private, store=store
+    )
+    assert second["record_hash"] == first["record_hash"]
+    assert second["oracle_results"] == first["oracle_results"]
+
+    # Changed head content under the same campaign ID: reject, no rerun.
+    seeded_head = dataset / "cases" / SEEDED / "head" / "calc.py"
+    seeded_head.write_text(seeded_head.read_text() + "# changed\n")
+    with pytest.raises(BenchmarkAbortError, match="inputs differ"):
+        ensure_oracle_campaign(
+            campaign_id="camp1", dataset_root=dataset, private_dir=private, store=store
+        )
+    assert store.read("r_oracle_camp1")["record_hash"] == first["record_hash"]
+
+
+def test_campaign_rejects_changed_oracle_test(tmp_path):
+    from reviewbench.benchmark.coordinator import ensure_oracle_campaign
+
+    dataset, private, store = _world(tmp_path)
+    ensure_oracle_campaign(
+        campaign_id="camp1", dataset_root=dataset, private_dir=private, store=store
+    )
+    oracle = private / "oracle_tests" / "seeded_oracle_test.py"
+    oracle.write_text(oracle.read_text() + "# changed\n")
+    with pytest.raises(BenchmarkAbortError, match="inputs differ"):
+        ensure_oracle_campaign(
+            campaign_id="camp1", dataset_root=dataset, private_dir=private, store=store
+        )
+
+
+def test_campaign_rejects_changed_ground_truth(tmp_path):
+    from reviewbench.benchmark.coordinator import ensure_oracle_campaign
+
+    dataset, private, store = _world(tmp_path)
+    ensure_oracle_campaign(
+        campaign_id="camp1", dataset_root=dataset, private_dir=private, store=store
+    )
+    gt_path = private / "ground_truth" / "ground_truth.json"
+    rows = json.loads(gt_path.read_text())
+    rows[0]["category"] = "boundary"
+    gt_path.write_text(json.dumps(rows))
+    with pytest.raises(BenchmarkAbortError, match="inputs differ"):
+        ensure_oracle_campaign(
+            campaign_id="camp1", dataset_root=dataset, private_dir=private, store=store
+        )
 
 
 def test_malformed_output_is_scored_not_infra_failure(tmp_path):
@@ -219,6 +283,74 @@ def test_manual_session_provenance_recorded(tmp_path):
     assert rec["execution"]["metadata"]["operator_id"] == "op_42"
     assert rec["execution"]["metadata"]["model_version"] == "model-x 2.0"
     assert rec["execution"]["budget_timeout_seconds"] is None
+
+
+def test_adapter_exception_produces_unscored_failure_and_aborts(tmp_path):
+    dataset, private, store = _world(tmp_path)
+    calls: list[str] = []
+
+    class Exploding(AlwaysFlagNothing):
+        reviewer_id = "exploding_reviewer"
+
+        def review(self, case, budget):
+            calls.append(case.case_id)
+            raise RuntimeError("kaboom")
+
+    with pytest.raises(BenchmarkAbortError, match="RuntimeError"):
+        run_session(_config(tmp_path, dataset, private, store), Exploding)
+    assert len(calls) == 1  # later cases never executed
+    ids = store.list_run_ids()
+    assert len(ids) == 2  # campaign + failure record, no pooled
+    failure_id = [i for i in ids if not i.startswith("r_oracle")][0]
+    rec = store.read(failure_id)
+    assert rec["scored"] is False
+    assert rec["metrics"] is None
+    assert rec["valid_findings"] == []
+    assert rec["execution"]["status"] == "crash"
+    assert "RuntimeError: kaboom" in rec["execution"]["detail"]
+    assert rec["reviewer_id"] == "exploding_reviewer"
+
+
+def test_adapter_construction_exception_uses_unavailable_identity(tmp_path):
+    dataset, private, store = _world(tmp_path)
+
+    def bad_factory():
+        raise RuntimeError("factory boom")
+
+    with pytest.raises(BenchmarkAbortError, match="factory boom"):
+        run_session(_config(tmp_path, dataset, private, store), bad_factory)
+    ids = store.list_run_ids()
+    assert len(ids) == 2
+    failure_id = [i for i in ids if not i.startswith("r_oracle")][0]
+    assert "unavailable" in failure_id
+    rec = store.read(failure_id)
+    assert rec["reviewer_id"] == "unavailable"
+    assert rec["adapter_version"] == "unavailable"
+    assert rec["scored"] is False
+    assert "factory boom" in rec["execution"]["detail"]
+
+
+def test_inconsistent_adapter_identity_aborts_without_pooled(tmp_path):
+    dataset, private, store = _world(tmp_path)
+    counter = {"n": 0}
+
+    def factory():
+        counter["n"] += 1
+        adapter = AlwaysFlagNothing()
+        if counter["n"] > 1:
+            adapter.reviewer_id = "someone_else"  # instance attribute shadows class attr
+        return adapter
+
+    with pytest.raises(BenchmarkAbortError, match="identity changed"):
+        run_session(_config(tmp_path, dataset, private, store), factory)
+    ids = store.list_run_ids()
+    # campaign + first ok case + identity-failure record; no pooled summary.
+    assert len(ids) == 3
+    assert not any(i.endswith("_pooled") for i in ids)
+    failure_id = [i for i in ids if "someone_else" in i][0]
+    rec = store.read(failure_id)
+    assert rec["scored"] is False
+    assert "identity changed" in rec["execution"]["detail"]
 
 
 def test_load_private_expectations_shape(tmp_path):

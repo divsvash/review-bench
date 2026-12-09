@@ -18,9 +18,13 @@ session. Seeded heads must fail their oracle; clean heads must pass.
 Any mismatch aborts campaign initialization before any reviewer case
 runs. The six verified results (command, exit code, stdout/stderr,
 duration, backend, interpreter provenance) are persisted as one hashed
-`oracle_campaign` run record (`r_oracle_<campaign_id>`); re-running a
-campaign reuses that record after hash verification, without
-re-execution. Every case-run record embeds its case’s oracle entry
+`oracle_campaign` run record (`r_oracle_<campaign_id>`), together with
+a canonical input manifest (SHA-256 of `registry.jsonl`, every case
+file, `ground_truth.json`, and every oracle test) and its digest.
+Re-running a campaign reuses that record — without re-execution — only
+if the recomputed manifest exactly matches the stored one; any input
+difference is rejected loudly and the campaign is never silently
+rerun or replaced under the same ID. Every case-run record embeds its case’s oracle entry
 plus `oracle_campaign_run_id` and `oracle_campaign_record_hash`.
 Adapters never receive oracle tests, expectations, or results.
 
