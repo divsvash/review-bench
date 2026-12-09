@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 import pytest
@@ -223,6 +224,64 @@ def test_compute_finding_id_matches_normalize_output():
 
 
 # --- first-failure validation order -----------------------------------------
+
+
+def _raw_with_confidence_literal(literal: str) -> str:
+    return (
+        '[{"file":"src/parse.py","line_start":41,"line_end":41,'
+        '"category":"boundary","claim_type":"static_observation",'
+        f'"claim_text":"x","confidence":{literal}}}]'
+    )
+
+
+def test_huge_integer_confidence_rejects_only_that_item():
+    raw = _raw_with_confidence_literal("9" * 400)
+    sibling = _raw_with_confidence_literal("0.5")[1:-1]
+    raw = raw[:-1] + "," + sibling + "]"
+    findings, malformed = normalize(raw, KNOWN_FILES)
+    assert len(findings) == 1 and findings[0].confidence == "0.5000"
+    assert len(malformed) == 1 and malformed[0].reason == "unparseable"
+
+
+@pytest.mark.parametrize("literal", ['"nan"', '"inf"', '"-inf"', "NaN", "Infinity", "1e400"])
+def test_nonfinite_confidence_is_malformed(literal):
+    findings, malformed = normalize(_raw_with_confidence_literal(literal), KNOWN_FILES)
+    assert findings == []
+    assert malformed[0].reason == "unparseable"
+
+
+def test_negative_zero_confidence_collapses_to_zero():
+    raw = json.dumps([_finding_dict(confidence=-0.0)])
+    findings, _ = normalize(raw, KNOWN_FILES)
+    assert findings[0].confidence == "0.0000"
+
+
+def test_lone_surrogate_claim_text_rejects_only_that_item():
+    bad = (
+        '{"file":"src/parse.py","line_start":41,"line_end":41,'
+        '"category":"boundary","claim_type":"static_observation",'
+        '"claim_text":"\\ud800"}'
+    )
+    good = json.dumps(_finding_dict(claim_text="ok item"))
+    findings, malformed = normalize(f"[{bad},{good}]", KNOWN_FILES)
+    assert len(findings) == 1 and findings[0].claim_text == "ok item"
+    assert len(malformed) == 1 and malformed[0].reason == "unparseable"
+
+
+def test_finding_id_golden_vector():
+    # Expected digest from literally-specified canonical bytes, hashed
+    # directly — not via compute_finding_id/canonical_json/normalize internals.
+    canonical_bytes = (
+        b'{"category":"boundary","cited_evidence":null,'
+        b'"claim_text":"loop will skip the last element when input is empty",'
+        b'"claim_type":"static_observation","confidence":null,'
+        b'"file":"src/parse.py","finding_instance":"0",'
+        b'"line_end":41,"line_start":41}'
+    )
+    expected = hashlib.sha256(canonical_bytes).hexdigest()
+    raw = json.dumps([_finding_dict()])
+    findings, _ = normalize(raw, KNOWN_FILES)
+    assert findings[0].finding_id == expected
 
 
 def test_unknown_file_reported_even_if_other_fields_also_invalid():

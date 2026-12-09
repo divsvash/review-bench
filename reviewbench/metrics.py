@@ -42,8 +42,24 @@ def compute_case_metrics(
     should always pass an explicit int (1 or 0); a clean-control case's
     detection_recall will correctly come out as None because its
     denominator (defect_count=0) is zero, not because defect_count itself
-    was omitted.
+    was omitted. Cases with ``defect_count=None`` cannot be pooled
+    (see ``compute_pooled_metrics``).
     """
+    if case_id != match_result.case_id:
+        raise ValueError(
+            f"case_id {case_id!r} does not match MatchResult.case_id "
+            f"{match_result.case_id!r}"
+        )
+    if type(malformed_record_count) is not int or malformed_record_count < 0:
+        raise ValueError("malformed_record_count must be a non-negative int (not bool)")
+    if defect_count is not None:
+        if type(defect_count) is not int or defect_count not in (0, 1):
+            raise ValueError("v0 defect_count must be 0 or 1")
+        if defect_count != len(match_result.per_defect):
+            raise ValueError(
+                "defect_count must equal the number of per-defect outcomes "
+                f"({defect_count} != {len(match_result.per_defect)})"
+            )
     detected_count: int | None
     if defect_count is None:
         detected_count = None
@@ -122,7 +138,18 @@ def compute_pooled_metrics(reviewer_id: str, cases: list[CaseMetrics]) -> Pooled
     """Pool metrics across one reviewer's own cases by summing underlying
     counts first, then computing ratios once. Never averages per-case
     ratios. Never pools across multiple reviewers (callers must invoke this
-    once per reviewer, over that reviewer's own case list only)."""
+    once per reviewer, over that reviewer's own case list only).
+
+    Cases with unknown (``None``) defect/detected counts are rejected:
+    silently treating them as zero would include their category/localization
+    numerators while excluding their denominators, producing impossible
+    pooled ratios.
+    """
+    for c in cases:
+        if c.defect_count is None or c.detected_count is None:
+            raise ValueError(
+                f"cannot pool case {c.case_id!r} with unknown defect/detected count"
+            )
     pooled_defect_count = sum(c.defect_count for c in cases if c.defect_count is not None)
     pooled_detected_count = sum(c.detected_count for c in cases if c.detected_count is not None)
     pooled_matched_count = sum(c.matched_count for c in cases)

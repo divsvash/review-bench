@@ -21,11 +21,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from reviewbench.canon import canonical_json
+from reviewbench.canon import CanonicalizationError, canonical_json
 
 
 class RunRecordIntegrityError(Exception):
@@ -61,7 +62,7 @@ def finalize_record(record: dict[str, Any]) -> dict[str, Any]:
 def verify_record(record: dict[str, Any]) -> bool:
     """Return True iff the record's stored 'record_hash' matches the hash
     recomputed from its other fields."""
-    if "record_hash" not in record:
+    if not isinstance(record, dict) or "record_hash" not in record:
         return False
     expected = compute_record_hash(record)
     return record["record_hash"] == expected
@@ -78,8 +79,52 @@ class RunRecordStore:
         self.directory = Path(self.directory)
         self.directory.mkdir(parents=True, exist_ok=True)
 
+    _RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+    def _validate_run_id(self, run_id: object) -> str:
+        if (
+            not isinstance(run_id, str)
+            or not run_id
+            or run_id in (".", "..")
+            or ".." in run_id
+            or "/" in run_id
+            or "\\" in run_id
+            or run_id.endswith((".", " "))
+            or not self._RUN_ID_RE.fullmatch(run_id)
+        ):
+            raise ValueError(f"unsafe or invalid run_id: {run_id!r}")
+        return run_id
+
     def _path_for(self, run_id: str) -> Path:
-        return self.directory / f"{run_id}.json"
+        self._validate_run_id(run_id)
+        path = (self.directory / f"{run_id}.json").resolve()
+        if not path.is_relative_to(self.directory.resolve()):
+            raise ValueError(f"run_id escapes the store directory: {run_id!r}")
+        return path
+
+    def _validate_supersedes(self, run_id: str, record: dict[str, Any]) -> None:
+        supersedes = record.get("supersedes")
+        if supersedes is None:
+            return
+        self._validate_run_id(supersedes)
+        if supersedes == run_id:
+            raise ValueError("a record cannot supersede itself")
+        if not self.exists(supersedes):
+            raise ValueError(f"supersedes target does not exist: {supersedes!r}")
+        # Lifecycle invariant: linear supersession chain — at most one
+        # successor per record. Cycles are impossible given existence +
+        # write-once (edges only point to strictly older files, self is
+        # rejected above); duplicate successors are rejected here.
+        for existing_path in self.directory.glob("*.json"):
+            try:
+                with open(existing_path, "r", encoding="utf-8") as fh:
+                    existing = json.load(fh)
+            except Exception:
+                continue  # corrupt files are reported by read(), not write()
+            if isinstance(existing, dict) and existing.get("supersedes") == supersedes:
+                raise ValueError(
+                    f"record {supersedes!r} already has a successor"
+                )
 
     def write(self, record: dict[str, Any]) -> dict[str, Any]:
         """Finalize (compute+attach record_hash) and write a record.
@@ -90,9 +135,10 @@ class RunRecordStore:
         run_id = record.get("run_id")
         if not run_id or not isinstance(run_id, str):
             raise ValueError("record must have a non-empty string 'run_id'")
+        path = self._path_for(run_id)  # validates run_id safety
+        self._validate_supersedes(run_id, record)
 
         finalized = finalize_record(record)
-        path = self._path_for(run_id)
         serialized = canonical_json(finalized)
 
         try:
@@ -118,10 +164,27 @@ class RunRecordStore:
         corrupted). Raises FileNotFoundError if no such run_id exists.
         """
         path = self._path_for(run_id)
-        with open(path, "r", encoding="utf-8") as fh:
-            record = json.load(fh)
-
-        if not verify_record(record):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                record = json.load(fh)
+        except FileNotFoundError:
+            raise
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+            raise RunRecordIntegrityError(
+                f"run record is corrupt/unparseable for run_id={run_id!r}: {exc}"
+            ) from exc
+        if not isinstance(record, dict):
+            raise RunRecordIntegrityError(
+                f"run record integrity check failed for run_id={run_id!r}: "
+                "top-level value is not an object"
+            )
+        try:
+            verified = verify_record(record)
+        except (CanonicalizationError, UnicodeEncodeError, TypeError, ValueError, RecursionError) as exc:
+            raise RunRecordIntegrityError(
+                f"run record integrity check failed for run_id={run_id!r}: {exc}"
+            ) from exc
+        if not verified:
             raise RunRecordIntegrityError(
                 f"run record integrity check failed for run_id={run_id!r}: "
                 "stored record_hash does not match recomputed hash"

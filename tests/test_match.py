@@ -153,8 +153,13 @@ def test_display_id_never_used_for_tie_break():
     winner_id, loser_id = ids_sorted[0], ids_sorted[1]
     # Deliberately give the winner a display_id that sorts AFTER the
     # loser's display_id, to prove display_id isn't consulted.
-    f_winner = _finding(winner_id, line_start=41, line_end=41, display_id="zzzzzzzzzzzz")
-    f_loser = _finding(loser_id, line_start=41, line_end=41, display_id="000000000000")
+    # Finding now enforces display_id == finding_id[:12] at construction,
+    # so tamper post-construction (frozen dataclass) — the matcher must
+    # still ignore display_id entirely.
+    f_winner = _finding(winner_id, line_start=41, line_end=41)
+    f_loser = _finding(loser_id, line_start=41, line_end=41)
+    object.__setattr__(f_winner, "display_id", "zzzzzzzzzzzz")
+    object.__setattr__(f_loser, "display_id", "000000000000")
     result = match("c1", [f_winner, f_loser], [d])
     assert result.per_defect[0].matched_finding_id == winner_id
 
@@ -220,6 +225,78 @@ def test_multi_defect_raises_not_implemented_error():
     f = _finding(_hex_id("a"))
     with pytest.raises(NotImplementedError, match="general bipartite solver"):
         match("c1", [f], [d1, d2])
+
+
+def test_gap_before_defect_within_and_beyond_tolerance():
+    d = _defect(line_start=41, line_end=41)
+    within = match("c1", [_finding(_hex_id("a"), line_start=39, line_end=39)], [d])
+    assert within.per_defect[0].detected is True
+    assert within.per_defect[0].localization_tier == LocalizationTier.PARTIAL
+    beyond = match("c1", [_finding(_hex_id("a"), line_start=38, line_end=38)], [d])
+    assert beyond.per_defect[0].detected is False
+    assert beyond.per_finding[0].status == "false_positive"
+
+
+def test_gap_exactly_three_after_defect_is_ineligible():
+    d = _defect(line_start=41, line_end=41)
+    result = match("c1", [_finding(_hex_id("a"), line_start=44, line_end=44)], [d])
+    assert result.per_defect[0].detected is False
+
+
+def test_iou_exactly_point_eight_is_exact_tier():
+    # overlap 4 (41-44), union 5 (41-45) -> IoU 0.8
+    d = _defect(line_start=41, line_end=44)
+    f = _finding(_hex_id("a"), line_start=41, line_end=45)
+    result = match("c1", [f], [d])
+    assert result.per_defect[0].localization_tier == LocalizationTier.EXACT
+
+
+def test_iou_just_below_point_eight_is_partial():
+    # overlap 4, union 6 -> 0.667
+    d = _defect(line_start=41, line_end=44)
+    f = _finding(_hex_id("a"), line_start=41, line_end=46)
+    result = match("c1", [f], [d])
+    assert result.per_defect[0].localization_tier == LocalizationTier.PARTIAL
+
+
+def test_overlapping_non_exact_range_is_partial():
+    # overlap 3 (41-43), union 5 (41-45) -> 0.6, eligible overlap
+    d = _defect(line_start=41, line_end=45)
+    f = _finding(_hex_id("a"), line_start=41, line_end=43)
+    result = match("c1", [f], [d])
+    assert result.per_defect[0].detected is True
+    assert result.per_defect[0].localization_tier == LocalizationTier.PARTIAL
+
+
+def test_seeded_defect_with_zero_findings_is_missed():
+    result = match("c1", [], [_defect()])
+    assert result.per_defect[0].detected is False
+    assert result.per_finding == ()
+
+
+def test_redundant_loser_keeps_its_tier():
+    d = _defect(line_start=41, line_end=41)
+    f_exact = _finding(_hex_id("exact"), line_start=41, line_end=41)
+    f_partial = _finding(_hex_id("partial"), line_start=43, line_end=43)
+    result = match("c1", [f_partial, f_exact], [d])
+    loser = [pf for pf in result.per_finding if pf.finding_id == f_partial.finding_id][0]
+    assert loser.status == "redundant"
+    assert loser.tier == LocalizationTier.PARTIAL
+
+
+def test_duplicate_finding_id_rejected_at_entry():
+    f = _finding(_hex_id("a"))
+    with pytest.raises(ValueError, match="duplicate finding_id"):
+        match("c1", [f, f], [_defect()])
+
+
+def test_clean_control_outcomes_sorted_by_finding_id():
+    fa = _finding(_hex_id("clean_a"))
+    fb = _finding(_hex_id("clean_b"), line_start=100, line_end=100)
+    expected_order = sorted([fa.finding_id, fb.finding_id])
+    result = match("c1", [fb, fa], [])
+    assert [pf.finding_id for pf in result.per_finding] == expected_order
+    assert result == match("c1", [fa, fb], [])
 
 
 def test_multi_defect_guard_is_not_a_bare_assertion():

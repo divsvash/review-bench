@@ -53,10 +53,20 @@ def canonical_json(obj: Any) -> bytes:
     in its structure.
     """
     _reject_floats(obj)
-    text = json.dumps(
-        obj,
-        sort_keys=True,
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
-    return text.encode("utf-8")
+    try:
+        text = json.dumps(
+            obj,
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    except (TypeError, ValueError) as exc:
+        raise CanonicalizationError(
+            f"object is not canonically JSON-serializable: {exc}"
+        ) from exc
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise CanonicalizationError(
+            f"object contains a string that is not UTF-8 encodable: {exc}"
+        ) from exc

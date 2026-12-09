@@ -92,6 +92,12 @@ def match(
     accepted here and this function has no code path that inspects or
     filters for malformed-ness, because that type never reaches it.
     """
+    seen_finding_ids: set[str] = set()
+    for f in findings:
+        if f.finding_id in seen_finding_ids:
+            raise ValueError(f"duplicate finding_id in input: {f.finding_id!r}")
+        seen_finding_ids.add(f.finding_id)
+
     if len(defects) > 1:
         raise NotImplementedError(
             "v0 matcher supports at most one defect per case; "
@@ -115,6 +121,7 @@ def match(
                     tier=None,
                 )
             )
+        per_finding.sort(key=lambda o: o.finding_id)
         return MatchResult(case_id=case_id, per_defect=tuple(), per_finding=tuple(per_finding))
 
     defect = defects[0]

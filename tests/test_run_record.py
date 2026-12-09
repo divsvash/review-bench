@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 import pytest
@@ -160,3 +161,101 @@ def test_supersession_never_overwrites_old_record(tmp_path):
 
     # both are retrievable; nothing was deleted or edited in place
     assert set(store.list_run_ids()) == {"r_original", "r_correction"}
+
+
+def test_record_hash_golden_vector():
+    # Expected hash from literally-specified canonical bytes (keys sorted,
+    # compact separators), hashed directly — not via canonical_json.
+    canonical_bytes = (
+        b'{"case_id":"c1","dataset_version":"0.1.0","malformed_records":[],'
+        b'"parse_error":null,"raw_output":"[]","reviewer_id":"reviewer_x",'
+        b'"run_id":"r_golden","schema_version":"1.0","supersedes":null,'
+        b'"valid_findings":[]}'
+    )
+    expected = "sha256:" + hashlib.sha256(canonical_bytes).hexdigest()
+    record = _sample_record(run_id="r_golden")
+    assert compute_record_hash(record) == expected
+    assert finalize_record(record)["record_hash"] == expected
+
+
+@pytest.mark.parametrize("bad_id", ["../escape", "a/b", "a\\b", "..", ".", "/abs", "a/../b", "trailing."])
+def test_unsafe_run_id_rejected(tmp_path, bad_id):
+    store = RunRecordStore(directory=tmp_path)
+    with pytest.raises(ValueError, match="unsafe or invalid run_id"):
+        store.write(_sample_record(run_id=bad_id))
+    assert list(tmp_path.glob("*.json")) == []
+    assert not (tmp_path.parent / "escape.json").exists()
+
+
+def test_supersession_requires_existing_target(tmp_path):
+    store = RunRecordStore(directory=tmp_path)
+    correction = _sample_record(run_id="r_corr")
+    correction["supersedes"] = "r_missing"
+    with pytest.raises(ValueError, match="does not exist"):
+        store.write(correction)
+
+
+def test_supersession_cannot_be_self_or_empty_or_nonstring(tmp_path):
+    store = RunRecordStore(directory=tmp_path)
+    store.write(_sample_record(run_id="r_existing"))
+    for bad in ["r_selfbad", "", 42]:
+        rec = _sample_record(run_id="r_selfbad" if bad == "r_selfbad" else "r_other_sup")
+        rec["supersedes"] = bad
+        with pytest.raises(ValueError):
+            store.write(rec)
+
+
+def test_duplicate_successor_rejected(tmp_path):
+    store = RunRecordStore(directory=tmp_path)
+    store.write(_sample_record(run_id="r_old"))
+    first = _sample_record(run_id="r_first")
+    first["supersedes"] = "r_old"
+    store.write(first)
+    second = _sample_record(run_id="r_second")
+    second["supersedes"] = "r_old"
+    with pytest.raises(ValueError, match="already has a successor"):
+        store.write(second)
+    # A linear chain extension remains allowed.
+    third = _sample_record(run_id="r_third")
+    third["supersedes"] = "r_first"
+    store.write(third)
+
+
+def test_read_float_tamper_raises_integrity_error(tmp_path):
+    store = RunRecordStore(directory=tmp_path)
+    store.write(_sample_record(run_id="r_float"))
+    path = tmp_path / "r_float.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["score"] = 0.5
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(RunRecordIntegrityError):
+        store.read("r_float")
+
+
+def test_read_non_dict_top_level_raises_integrity_error(tmp_path):
+    store = RunRecordStore(directory=tmp_path)
+    store.write(_sample_record(run_id="r_shape"))
+    path = tmp_path / "r_shape.json"
+    for payload in ("42", "[1,2]", '"hello"'):
+        path.write_text(payload, encoding="utf-8")
+        with pytest.raises(RunRecordIntegrityError):
+            store.read("r_shape")
+
+
+def test_read_invalid_utf8_raises_integrity_error(tmp_path):
+    store = RunRecordStore(directory=tmp_path)
+    store.write(_sample_record(run_id="r_utf8"))
+    path = tmp_path / "r_utf8.json"
+    path.write_bytes(b"\xff\xfe{}")
+    with pytest.raises(RunRecordIntegrityError):
+        store.read("r_utf8")
+
+
+def test_read_truncated_file_raises_integrity_error(tmp_path):
+    store = RunRecordStore(directory=tmp_path)
+    store.write(_sample_record(run_id="r_trunc"))
+    path = tmp_path / "r_trunc.json"
+    original = path.read_text(encoding="utf-8")
+    path.write_text(original[: len(original) // 2], encoding="utf-8")
+    with pytest.raises(RunRecordIntegrityError):
+        store.read("r_trunc")

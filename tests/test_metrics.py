@@ -1,5 +1,6 @@
 import pytest
 
+from reviewbench.domain.metrics import CaseMetrics, LocalizationCounts
 from reviewbench.domain.outcomes import MatchResult, PerDefectOutcome, PerFindingOutcome
 from reviewbench.domain.types import LocalizationTier
 from reviewbench.metrics import compute_case_metrics, compute_pooled_metrics
@@ -193,3 +194,138 @@ def test_pooled_metrics_distinguishes_from_naive_ratio_averaging():
     pooled = compute_pooled_metrics("reviewer_x", [ma, mb])
     assert pooled.pooled_precision == pytest.approx(2 / 3)
     assert pooled.pooled_precision != 0.75  # would be the (wrong) naive average
+
+
+def _ratio_or_none(num, den):
+    return None if den == 0 else num / den
+
+
+def _case_metrics(case_id, *, defect, detected, matched, fp, matched_cat, cat_correct, exact):
+    loc = LocalizationCounts(exact=exact, partial=detected - exact, file_only=0)
+    pden = matched + fp
+    return CaseMetrics(
+        case_id=case_id,
+        defect_count=defect,
+        detected_count=detected,
+        matched_count=matched,
+        false_positive_count=fp,
+        matched_and_category_correct_count=matched_cat,
+        category_correct_count=cat_correct,
+        localization_counts=loc,
+        redundant_count=0,
+        malformed_record_count=0,
+        detection_recall=_ratio_or_none(detected, defect),
+        precision=_ratio_or_none(matched, pden),
+        precision_strict=_ratio_or_none(matched_cat, pden),
+        category_accuracy=_ratio_or_none(cat_correct, detected),
+        localization_accuracy=_ratio_or_none(exact, detected),
+    )
+
+
+def test_pooled_recall_from_summed_counts_not_ratio_average():
+    a = _case_metrics("a", defect=4, detected=1, matched=1, fp=0, matched_cat=0, cat_correct=0, exact=0)
+    b = _case_metrics("b", defect=1, detected=1, matched=1, fp=0, matched_cat=1, cat_correct=1, exact=1)
+    pooled = compute_pooled_metrics("r", [a, b])
+    assert pooled.pooled_detection_recall == pytest.approx(2 / 5)
+    assert pooled.pooled_detection_recall != pytest.approx((0.25 + 1.0) / 2)
+
+
+def test_pooled_category_accuracy_from_summed_counts_not_ratio_average():
+    a = _case_metrics("a", defect=4, detected=4, matched=4, fp=0, matched_cat=1, cat_correct=1, exact=4)
+    b = _case_metrics("b", defect=1, detected=1, matched=1, fp=0, matched_cat=1, cat_correct=1, exact=1)
+    pooled = compute_pooled_metrics("r", [a, b])
+    assert pooled.pooled_category_accuracy == pytest.approx(2 / 5)
+    assert pooled.pooled_category_accuracy != pytest.approx((0.25 + 1.0) / 2)
+
+
+def test_pooled_localization_accuracy_from_summed_counts_not_ratio_average():
+    a = _case_metrics("a", defect=4, detected=4, matched=4, fp=0, matched_cat=1, cat_correct=1, exact=1)
+    b = _case_metrics("b", defect=1, detected=1, matched=1, fp=0, matched_cat=1, cat_correct=1, exact=1)
+    pooled = compute_pooled_metrics("r", [a, b])
+    assert pooled.pooled_localization_accuracy == pytest.approx(2 / 5)
+    assert pooled.pooled_localization_accuracy != pytest.approx((0.25 + 1.0) / 2)
+
+
+def test_pooled_precision_strict_from_summed_counts_not_ratio_average():
+    a = _case_metrics("a", defect=4, detected=4, matched=4, fp=0, matched_cat=1, cat_correct=1, exact=4)
+    b = _case_metrics("b", defect=1, detected=1, matched=1, fp=0, matched_cat=1, cat_correct=1, exact=1)
+    pooled = compute_pooled_metrics("r", [a, b])
+    assert pooled.pooled_precision_strict == pytest.approx(2 / 5)
+    assert pooled.pooled_precision_strict != pytest.approx((0.25 + 1.0) / 2)
+
+
+def test_pooled_all_clean_null_denominators():
+    clean_empty = compute_case_metrics(
+        "c1", MatchResult("c1", (), ()), defect_count=0, malformed_record_count=0
+    )
+    fp_id = _hex_id("clean_fp")
+    clean_fp = compute_case_metrics(
+        "c2",
+        MatchResult("c2", (), (PerFindingOutcome(fp_id, "false_positive", None, None),)),
+        defect_count=0,
+        malformed_record_count=0,
+    )
+    pooled = compute_pooled_metrics("r", [clean_empty, clean_fp])
+    assert pooled.pooled_defect_count == 0
+    assert pooled.pooled_detection_recall is None
+    assert pooled.pooled_category_accuracy is None
+    assert pooled.pooled_localization_accuracy is None
+    assert pooled.pooled_precision == 0.0
+    assert pooled.pooled_precision_strict == 0.0
+
+
+def test_pooled_empty_list_all_null():
+    pooled = compute_pooled_metrics("r", [])
+    assert pooled.case_count == 0
+    assert pooled.pooled_detection_recall is None
+    assert pooled.pooled_precision is None
+    assert pooled.pooled_category_accuracy is None
+
+
+def test_pooled_rejects_unknown_defect_count_case():
+    unknown = CaseMetrics(
+        case_id="u", defect_count=None, detected_count=None, matched_count=0,
+        false_positive_count=0, matched_and_category_correct_count=0,
+        category_correct_count=0, localization_counts=LocalizationCounts(0, 0, 0),
+        redundant_count=0, malformed_record_count=0, detection_recall=None,
+        precision=None, precision_strict=None, category_accuracy=None,
+        localization_accuracy=None,
+    )
+    with pytest.raises(ValueError, match="unknown defect"):
+        compute_pooled_metrics("r", [unknown])
+
+
+def test_compute_case_metrics_validates_inputs():
+    matched_id = _hex_id("m")
+    mr = MatchResult(
+        "c_inner",
+        (PerDefectOutcome("d1", True, matched_id, LocalizationTier.EXACT, True),),
+        (PerFindingOutcome(matched_id, "matched", "d1", LocalizationTier.EXACT),),
+    )
+    with pytest.raises(ValueError, match="does not match"):
+        compute_case_metrics("c_outer", mr, defect_count=1, malformed_record_count=0)
+    with pytest.raises(ValueError, match="must equal"):
+        compute_case_metrics("c_inner", mr, defect_count=0, malformed_record_count=0)
+    with pytest.raises(ValueError, match="0 or 1"):
+        compute_case_metrics("c_inner", mr, defect_count=5, malformed_record_count=0)
+    with pytest.raises(ValueError, match="non-negative int"):
+        compute_case_metrics("c_inner", mr, defect_count=1, malformed_record_count=-1)
+    with pytest.raises(ValueError, match="0 or 1"):
+        compute_case_metrics("c_inner", mr, defect_count=True, malformed_record_count=0)
+
+
+def test_redundant_excluded_from_precision_denominator():
+    matched_id, red_id = _hex_id("rm"), _hex_id("rr")
+    mr = MatchResult(
+        "c1",
+        (PerDefectOutcome("d1", True, matched_id, LocalizationTier.EXACT, True),),
+        (
+            PerFindingOutcome(matched_id, "matched", "d1", LocalizationTier.EXACT),
+            PerFindingOutcome(red_id, "redundant", "d1", LocalizationTier.PARTIAL),
+        ),
+    )
+    metrics = compute_case_metrics("c1", mr, defect_count=1, malformed_record_count=0)
+    assert metrics.redundant_count == 1
+    assert metrics.precision == 1.0
+    assert metrics.localization_counts.exact == 1
+    assert metrics.localization_counts.partial == 0

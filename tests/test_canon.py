@@ -44,3 +44,30 @@ def test_allows_decimal_strings_in_place_of_floats():
 def test_unicode_not_escaped():
     out = canonical_json({"text": "café"})
     assert "café".encode("utf-8") in out
+
+
+def test_rejects_non_string_keys():
+    with pytest.raises(CanonicalizationError):
+        canonical_json({1: "a"})
+
+
+def test_rejects_float_in_tuple():
+    with pytest.raises(CanonicalizationError):
+        canonical_json({"a": (1.0,)})
+
+
+@pytest.mark.parametrize("obj", [{1.5}, {"a"}, b"bytes"])
+def test_unsupported_types_raise_canonicalization_error(obj):
+    with pytest.raises(CanonicalizationError):
+        canonical_json(obj)
+
+
+def test_lone_surrogate_raises_canonicalization_error():
+    with pytest.raises(CanonicalizationError):
+        canonical_json({"t": "\ud800"})
+
+
+def test_big_int_and_nested_none_serialize():
+    out = canonical_json({"big": 10**40, "n": None})
+    assert b"10000000000000000000000000000000000000000" in out
+    assert b'"n":null' in out

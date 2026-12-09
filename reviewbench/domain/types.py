@@ -14,7 +14,9 @@ sixth valid value.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from enum import Enum
 from typing import Optional
 
@@ -94,6 +96,46 @@ class Finding:
     cited_evidence: Optional[str]
     confidence: Optional[str]
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.finding_id, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", self.finding_id
+        ):
+            raise ValueError("Finding.finding_id must be a 64-char lowercase hex digest")
+        if self.display_id != self.finding_id[:12]:
+            raise ValueError("Finding.display_id must equal finding_id[:12]")
+        if not isinstance(self.finding_instance, str) or not self.finding_instance.isdigit():
+            raise ValueError("Finding.finding_instance must be a non-negative ordinal string")
+        if not isinstance(self.file, str) or not self.file.strip():
+            raise ValueError("Finding.file must be a non-empty string")
+        if (self.line_start is None) != (self.line_end is None):
+            raise ValueError("Finding line_start/line_end must be both None or both set")
+        if self.line_start is not None:
+            if type(self.line_start) is not int or type(self.line_end) is not int:
+                raise ValueError("Finding line_start/line_end must be ints (not bool/float)")
+            if self.line_start <= 0 or self.line_end < self.line_start:  # type: ignore[operator]
+                raise ValueError("Finding line range must satisfy 1 <= line_start <= line_end")
+        if not isinstance(self.category, Category):
+            raise ValueError("Finding.category must be a Category")
+        if not isinstance(self.claim_type, ClaimType):
+            raise ValueError("Finding.claim_type must be a ClaimType")
+        if not isinstance(self.claim_text, str) or not self.claim_text.strip():
+            raise ValueError("Finding.claim_text must be a non-empty string")
+        if self.cited_evidence is not None and not isinstance(self.cited_evidence, str):
+            raise ValueError("Finding.cited_evidence must be a string or None")
+        if self.confidence is not None:
+            if not isinstance(self.confidence, str) or not re.fullmatch(
+                r"-?\d+\.\d{4}", self.confidence
+            ):
+                raise ValueError(
+                    "Finding.confidence must be None or a fixed-precision decimal string"
+                )
+            try:
+                parsed = Decimal(self.confidence)
+            except InvalidOperation as exc:
+                raise ValueError("Finding.confidence is not a valid decimal") from exc
+            if not parsed.is_finite():
+                raise ValueError("Finding.confidence must be finite")
+
     def is_file_only(self) -> bool:
         return self.line_start is None
 
@@ -132,6 +174,14 @@ class Defect:
     line_end: int
 
     def __post_init__(self) -> None:
+        if not isinstance(self.defect_id, str) or not self.defect_id.strip():
+            raise ValueError("Defect.defect_id must be a non-empty string")
+        if not isinstance(self.file, str) or not self.file.strip():
+            raise ValueError("Defect.file must be a non-empty string")
+        if not isinstance(self.category, Category) or self.category is Category.UNSPECIFIED:
+            raise ValueError("Defect.category must be a real (non-unspecified) Category")
+        if type(self.line_start) is not int or type(self.line_end) is not int:
+            raise ValueError("Defect line_start/line_end must be ints (not bool/float)")
         if self.line_start <= 0 or self.line_end < self.line_start:
             raise ValueError(
                 f"invalid Defect line range: "

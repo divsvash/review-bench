@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from typing import Any, Optional
 
 from reviewbench.canon import CanonicalizationError, canonical_json
@@ -49,10 +50,21 @@ def _require_dict(item: Any) -> dict:
     return item
 
 
+def _require_utf8_encodable(value: str, field: str) -> str:
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise _RejectItem(
+            "unparseable", f"'{field}' contains a string that is not UTF-8 encodable"
+        ) from None
+    return value
+
+
 def _validate_file(item: dict, known_files: frozenset[str]) -> str:
     file = item.get("file")
     if not isinstance(file, str) or not file:
         raise _RejectItem("unparseable", "missing or non-string 'file' field")
+    _require_utf8_encodable(file, "file")
     if file not in known_files:
         raise _RejectItem("unknown_file", f"file not present in case: {file!r}")
     return file
@@ -105,7 +117,7 @@ def _validate_claim_text(item: dict) -> str:
     text = item.get("claim_text")
     if not isinstance(text, str) or not text.strip():
         raise _RejectItem("unparseable", "missing or empty 'claim_text'")
-    return text
+    return _require_utf8_encodable(text, "claim_text")
 
 
 def _validate_cited_evidence(item: dict) -> Optional[str]:
@@ -116,7 +128,7 @@ def _validate_cited_evidence(item: dict) -> Optional[str]:
         raise _RejectItem(
             "unparseable", f"cited_evidence must be a string or null, got {value!r}"
         )
-    return value
+    return _require_utf8_encodable(value, "cited_evidence")
 
 
 def _validate_confidence(item: dict) -> Optional[str]:
@@ -134,17 +146,29 @@ def _validate_confidence(item: dict) -> Optional[str]:
     value = item["confidence"]
     if isinstance(value, bool):
         raise _RejectItem("unparseable", f"confidence must be numeric or a decimal string, got bool {value!r}")
+    parsed: float
     if isinstance(value, (int, float)):
-        return f"{float(value):.4f}"
-    if isinstance(value, str):
         try:
             parsed = float(value)
-        except ValueError:
+        except OverflowError:
+            raise _RejectItem(
+                "unparseable", f"confidence is out of representable range: {value!r}"
+            ) from None
+    elif isinstance(value, str):
+        _require_utf8_encodable(value, "confidence")
+        try:
+            parsed = float(value)
+        except (ValueError, OverflowError):
             raise _RejectItem(
                 "unparseable", f"confidence string is not a valid decimal: {value!r}"
             ) from None
-        return f"{parsed:.4f}"
-    raise _RejectItem("unparseable", f"confidence must be numeric or a decimal string, got {value!r}")
+    else:
+        raise _RejectItem("unparseable", f"confidence must be numeric or a decimal string, got {value!r}")
+    if not math.isfinite(parsed):
+        raise _RejectItem("unparseable", f"confidence must be finite, got {value!r}")
+    if parsed == 0:
+        parsed = 0.0  # collapse -0.0 to 0.0000
+    return f"{parsed:.4f}"
 
 
 def _content_key(
