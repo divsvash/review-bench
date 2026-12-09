@@ -120,3 +120,38 @@ python -m reviewbench.benchmark.coordinator \
 
 The private directory is required at runtime (coordinator-side only)
 and is never readable by adapters through the coordinator’s interface.
+
+Worked baseline invocation (authors, with local private directory):
+
+```bash
+python -m reviewbench.benchmark.coordinator \
+  --private-dir ../reviewbench-private --store /path/to/run-stores/m5 \
+  --campaign-id camp_example --seed 42 --reviewer always_flag_everything
+
+python -m reviewbench.benchmark.report \
+  --store /path/to/run-stores/m5 --reviewer always_flag_everything \
+  --campaign-id camp_example --out /path/to/benchmark-reports/everything.md
+```
+
+Reports are local artifacts: per-case tables disclose seeded/clean
+status through oracle outcomes, so generated reports and run stores
+stay outside tracked paths (`benchmark-reports/`, `run-stores/` are
+gitignored). The report generator hash-verifies every record it reads
+and independently recomputes pooled counts/ratios, refusing
+inconsistent records.
+
+## Baseline results (pooled, reproducible evidence)
+
+Fresh campaign runs of the two deterministic baselines over all six
+cases (seed 42; full per-case reports held locally, outside the repo):
+
+| Reviewer | Recall | Precision | Strict precision | Category acc. | Localization acc. |
+|---|---|---|---|---|---|
+| `always_flag_nothing` | 0.0000 (0/4) | None (0/0) | None (0/0) | None (0/0) | None (0/0) |
+| `always_flag_everything` | 1.0000 (4/4) | 0.3077 (4/13) | 0.0000 (0/13) | 0.0000 (0/4) | 0.0000 (0/4) |
+
+`always_flag_everything` also produced 9 false positives and 8
+redundant findings. `None` means a zero denominator (undefined), not a
+zero score. Full methodology: [dataset README](../reviewbench/dataset/README.md);
+submission evidence: [Proofline dogfood](proofline-dogfood.md) (separate,
+unscored).
