@@ -1,0 +1,3 @@
+Add early exit to task matching
+
+Return as soon as a matching task has been processed instead of scanning the remaining items.

@@ -1,0 +1,3 @@
+Make record import resilient to bad rows
+
+A single malformed row should not abort the whole import.

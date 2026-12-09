@@ -1,7 +1,6 @@
-"""ReviewBench deterministic evaluator core (Milestone 1).
-
-This package contains only the deterministic evaluation core: domain types,
-normalization, single-defect matching, metrics, and run-record integrity.
-No dataset cases, reviewer adapters, or execution harness live here yet —
-those are out of scope for this milestone per the frozen specification.
+"""ReviewBench deterministic evaluator core (Milestone 1) and dataset
+package (Milestone 2): domain types, normalization, single-defect
+matching, metrics, run-record integrity, the frozen v0 reviewer-facing
+dataset, and its generic harness/packaging. Ground truth and mutation
+construction artifacts are local-only, outside this repository.
 """

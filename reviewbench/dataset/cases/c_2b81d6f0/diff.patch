@@ -1,0 +1,10 @@
+--- a/shipping.py
++++ b/shipping.py
+@@ -19,6 +19,6 @@
+     """
+     if subtotal_cents < 0:
+         raise ValueError("subtotal_cents must not be negative")
+-    if subtotal_cents >= FREE_SHIPPING_THRESHOLD_CENTS or is_member:
++    if is_member and subtotal_cents >= FREE_SHIPPING_THRESHOLD_CENTS:
+         return 0
+     return STANDARD_SHIPPING_CENTS

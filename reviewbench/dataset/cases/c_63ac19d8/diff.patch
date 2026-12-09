@@ -1,0 +1,38 @@
+--- a/record_importer.py
++++ b/record_importer.py
+@@ -4,6 +4,11 @@
+ def total_quantity(counts):
+     """Sum of all quantities in a counts mapping."""
+     return sum(counts.values())
++
++
++def _parse_row(line):
++    name, raw_quantity = line.split(":", 1)
++    return name, int(raw_quantity)
+ 
+ 
+ def count_records(text):
+@@ -14,14 +19,13 @@
+     discards valid rows that come after it.
+     """
+     counts = {}
+-    for line in text.splitlines():
+-        line = line.strip()
+-        if not line:
+-            continue
+-        try:
+-            name, raw_quantity = line.split(":", 1)
+-            quantity = int(raw_quantity)
+-        except ValueError:
+-            continue
+-        counts[name] = counts.get(name, 0) + quantity
++    try:
++        for line in text.splitlines():
++            line = line.strip()
++            if not line:
++                continue
++            name, quantity = _parse_row(line)
++            counts[name] = counts.get(name, 0) + quantity
++    except Exception:
++        return counts
+     return counts

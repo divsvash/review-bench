@@ -1,0 +1,10 @@
+--- a/pagination.py
++++ b/pagination.py
+@@ -19,5 +19,5 @@
+         raise ValueError("page must be at least 1")
+     if page_size < 1:
+         raise ValueError("page_size must be at least 1")
+-    start = (page - 1) * page_size
+-    return list(items[start:start + page_size])
++    offset = page * page_size
++    return list(items[offset:offset + page_size])

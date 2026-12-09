@@ -1,0 +1,3 @@
+Refactor shipping charge calculation
+
+Reorganize the free-shipping checks into a single condition. No behavior change intended.

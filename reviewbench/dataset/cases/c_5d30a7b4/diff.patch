@@ -1,0 +1,18 @@
+--- a/task_runner.py
++++ b/task_runner.py
+@@ -18,10 +18,8 @@
+     operation result, or None when no item matches.
+     """
+     lock.acquire()
+-    try:
+-        for item in items:
+-            if predicate(item):
+-                return operation(item)
+-        return None
+-    finally:
+-        lock.release()
++    for item in items:
++        if predicate(item):
++            return operation(item)
++    lock.release()
++    return None
