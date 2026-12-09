@@ -138,7 +138,9 @@ status through oracle outcomes, so generated reports and run stores
 stay outside tracked paths (`benchmark-reports/`, `run-stores/` are
 gitignored). The report generator hash-verifies every record it reads
 and independently recomputes pooled counts/ratios, refusing
-inconsistent records.
+inconsistent records. Its trust boundary is explicit: pooled
+aggregates are recomputed from hash-verified case-record counts;
+per-case metrics are not re-derived from findings or match results.
 
 ## Baseline results (pooled, reproducible evidence)
 

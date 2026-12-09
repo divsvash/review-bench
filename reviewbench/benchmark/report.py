@@ -9,6 +9,11 @@ from unverified or inconsistent records.
 
 Generated reports are LOCAL artifacts: per-case oracle outcomes reveal
 seeded-vs-clean status. Never write them into tracked repository paths.
+
+Trust boundary: pooled aggregates are independently recomputed from
+the counts in hash-verified case records. Per-case metrics are *not*
+re-derived from findings or match results — hash-verified case records
+are the trust boundary for per-case counts.
 """
 
 from __future__ import annotations
@@ -51,7 +56,7 @@ def _load_verified(store: RunRecordStore, run_id: str) -> dict:
         raise ReportError(f"record failed hash verification: {run_id}") from exc
 
 
-def build_report(store: RunRecordStore, *, reviewer_id: str, campaign_id: str) -> str:
+def _build_report_impl(store: RunRecordStore, *, reviewer_id: str, campaign_id: str) -> str:
     pooled_id = f"r_{campaign_id}_{reviewer_id}_pooled"
     pooled = _load_verified(store, pooled_id)
     if pooled.get("record_type") != "pooled_summary":
@@ -77,6 +82,16 @@ def build_report(store: RunRecordStore, *, reviewer_id: str, campaign_id: str) -
             raise ReportError(f"{run_id} identity does not match reviewer/campaign")
         if rec.get("scored") is not True or rec.get("metrics") is None:
             raise ReportError(f"{run_id} is not a scored case record")
+        if rec["metrics"].get("case_id") != rec.get("case_id"):
+            raise ReportError(
+                f"{run_id}: metrics.case_id {rec['metrics'].get('case_id')!r} "
+                f"!= record case_id {rec.get('case_id')!r}"
+            )
+        if rec.get("adapter_version") != pooled.get("adapter_version"):
+            raise ReportError(
+                f"{run_id}: adapter_version {rec.get('adapter_version')!r} "
+                f"!= pooled adapter_version {pooled.get('adapter_version')!r}"
+            )
         if rec.get("oracle_campaign_record_hash") != campaign["record_hash"]:
             raise ReportError(f"{run_id} references a different oracle campaign")
         if rec.get("case_id") not in oracle_by_case:
@@ -207,6 +222,20 @@ def build_report(store: RunRecordStore, *, reviewer_id: str, campaign_id: str) -
     lines.append("Case record hashes: " + ", ".join(f"`{r['run_id']}`=`{r['record_hash']}`" for r in case_records))
     lines.append("")
     return "\n".join(lines)
+
+
+def build_report(store: RunRecordStore, *, reviewer_id: str, campaign_id: str) -> str:
+    """Build a report, converting structural record defects (missing keys,
+    wrong types in hash-valid records) into clean ``ReportError`` failures
+    instead of uncaught ``KeyError``/``TypeError`` tracebacks."""
+    try:
+        return _build_report_impl(store, reviewer_id=reviewer_id, campaign_id=campaign_id)
+    except ReportError:
+        raise
+    except (KeyError, TypeError, IndexError, AttributeError) as exc:
+        raise ReportError(
+            f"record is structurally incomplete or invalid ({type(exc).__name__}: {exc})"
+        ) from exc
 
 
 def main(argv: list[str] | None = None) -> int:

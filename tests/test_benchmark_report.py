@@ -1,6 +1,7 @@
 """Report generator tests on synthetic run records (no real answers)."""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -162,6 +163,52 @@ def test_report_rejects_tampered_record(tmp_path):
     path.write_text(json.dumps(data))
     with pytest.raises(ReportError, match="hash verification"):
         build_report(store, reviewer_id="rev", campaign_id="camp1")
+
+
+def _rewrite(store: RunRecordStore, store_dir, run_id: str, mutate):
+    """Rewrite a record hash-validly (unlink + store.write) after mutation."""
+    rec = store.read(run_id)
+    rec.pop("record_hash", None)
+    mutate(rec)
+    path = Path(store_dir) / f"{run_id}.json"
+    path.unlink()
+    return store.write(rec)
+
+
+def test_report_incomplete_pooled_record_cli_fails_cleanly(tmp_path, capsys):
+    store = _world(tmp_path)
+    _rewrite(store, tmp_path / "store", "r_camp1_rev_pooled",
+             lambda r: r.pop("oracle_campaign_run_id"))
+    rc = main(["--store", str(tmp_path / "store"), "--reviewer", "rev",
+               "--campaign-id", "camp1"])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "report aborted" in err
+    assert "Traceback" not in err
+
+
+def test_report_rejects_metrics_case_mismatch(tmp_path):
+    store = _world(tmp_path)
+    _rewrite(store, tmp_path / "store", f"r_camp1_rev_{SEEDED}",
+             lambda r: r["metrics"].update({"case_id": "c_other"}))
+    with pytest.raises(ReportError, match="metrics.case_id"):
+        build_report(store, reviewer_id="rev", campaign_id="camp1")
+
+
+def test_report_rejects_adapter_version_mismatch(tmp_path):
+    store = _world(tmp_path)
+    _rewrite(store, tmp_path / "store", f"r_camp1_rev_{SEEDED}",
+             lambda r: r.update({"adapter_version": "9.9"}))
+    with pytest.raises(ReportError, match="adapter_version"):
+        build_report(store, reviewer_id="rev", campaign_id="camp1")
+
+
+def test_report_rejects_wrong_reviewer_and_campaign(tmp_path):
+    store = _world(tmp_path)
+    with pytest.raises(ReportError):
+        build_report(store, reviewer_id="other", campaign_id="camp1")
+    with pytest.raises(ReportError):
+        build_report(store, reviewer_id="rev", campaign_id="other_camp")
 
 
 def test_report_cli_writes_file(tmp_path):

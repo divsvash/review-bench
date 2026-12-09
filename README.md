@@ -40,7 +40,7 @@ root; there is no build step.
 git clone https://github.com/divsvash/review-bench.git
 cd review-bench
 pip install pytest
-python -m pytest -q            # 219 tests: evaluator, dataset, oracle, benchmark
+python -m pytest -q            # 223 tests: evaluator, dataset, oracle, benchmark
 python -m pytest tests/test_dataset.py tests/test_packaging.py -q   # public-data validation only
 ```
 
