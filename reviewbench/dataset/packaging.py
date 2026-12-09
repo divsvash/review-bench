@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import os
 import re
 import shutil
 from pathlib import Path
@@ -49,12 +50,42 @@ def _is_allowed(rel: Path) -> bool:
 
 
 def validate_package_tree(root: Path) -> list[Path]:
-    """Return sorted allowed relative file paths, or fail closed."""
+    """Return sorted allowed relative file paths, or fail closed.
+
+    Symlinks anywhere in the tree (including an allowed filename that
+    points outside the staging tree, and symlinked directories) are
+    rejected before any file list is built: following them could copy
+    private content outside staging into the reviewer package. Allowed
+    entries must be regular files.
+    """
     root = Path(root)
-    if not root.is_dir():
-        raise PackageLeakError(f"package tree does not exist: {root}")
+    if root.is_symlink() or not root.is_dir():
+        raise PackageLeakError(f"package tree does not exist or is a symlink: {root}")
+    # Walk without following symlinked directories, collecting every
+    # entry (files, directories, symlink files, symlink dirs, broken
+    # symlinks, non-regular entries) for inspection.
+    all_entries: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        for name in dirnames + filenames:
+            all_entries.append(Path(dirpath) / name)
+    symlinks = sorted(str(p.relative_to(root)) for p in all_entries if p.is_symlink())
+    if symlinks:
+        raise PackageLeakError(
+            "symlinks are not permitted in a package tree (refusing to export): "
+            + ", ".join(symlinks)
+        )
+    non_regular = sorted(
+        str(p.relative_to(root))
+        for p in all_entries
+        if not p.is_dir() and not p.is_file()
+    )
+    if non_regular:
+        raise PackageLeakError(
+            "non-regular files in package tree (refusing to export): "
+            + ", ".join(non_regular)
+        )
     rel_files = sorted(
-        p.relative_to(root) for p in root.rglob("*") if p.is_file()
+        p.relative_to(root) for p in all_entries if p.is_file()
     )
     unexpected = [str(p) for p in rel_files if not _is_allowed(p)]
     if unexpected:
@@ -82,9 +113,14 @@ def export_package(staging: Path, dest_dataset_root: Path) -> Path:
             raise ValueError("refusing to replace a 'cases' path that escapes destination")
         shutil.rmtree(cases_dest)
     for rel in allowed:
+        source = staging / rel
+        if source.is_symlink() or not source.is_file():
+            raise PackageLeakError(
+                f"package entry changed or is not a regular file: {rel}"
+            )
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(staging / rel, target)
+        shutil.copyfile(source, target)
     return dest
 
 

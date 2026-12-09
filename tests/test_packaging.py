@@ -116,6 +116,92 @@ def test_validate_meta_rejects_private_fields():
         validate_meta({"case_id": "c_other", "files": ["mod.py"]}, CASE_ID)
 
 
+def _symlink_or_patch(monkeypatch, target: Path, link: Path, *, is_dir: bool = False):
+    """Create a real symlink; where the OS denies it (e.g. Windows
+    without privilege), leave a placeholder entry at that path and
+    simulate that one path being a symlink so the rejection branch is
+    still exercised."""
+    cls = type(link)  # concrete path class (e.g. WindowsPath)
+    real_is_symlink = cls.is_symlink
+    link_str = str(link)
+
+    def fake_is_symlink(self, _real=real_is_symlink, _link=link_str):
+        return True if str(self) == _link else _real(self)
+
+    if is_dir:
+        moved = link.with_name(link.name + "_real")
+        link.rename(moved)
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except OSError:
+            moved.rename(link)
+            monkeypatch.setattr(cls, "is_symlink", fake_is_symlink)
+    else:
+        link.unlink()
+        try:
+            link.symlink_to(target)
+        except OSError:
+            link.write_text(target.read_text())
+            monkeypatch.setattr(cls, "is_symlink", fake_is_symlink)
+
+
+def _dest_with_sentinel(tmp_path: Path) -> Path:
+    dest = tmp_path / "dataset"
+    (dest / "harness").mkdir(parents=True)
+    (dest / "harness" / "keep.py").write_text("# harness sentinel\n")
+    (dest / "cases" / "c_existing").mkdir(parents=True)
+    (dest / "cases" / "c_existing" / "meta.json").write_text("{}\n")
+    (dest / "registry.jsonl").write_text('{"case_id":"c_existing"}\n')
+    return dest
+
+
+def test_allowed_base_module_symlink_rejected_and_dest_unchanged(tmp_path, monkeypatch):
+    staging = _staging(tmp_path / "staging")
+    outside = tmp_path / "private_outside.py"
+    outside.write_text("# PRIVATE CONTENT\n")
+    link = staging / "cases" / CASE_ID / "base" / "mod.py"
+    _symlink_or_patch(monkeypatch, outside, link)
+    dest = _dest_with_sentinel(tmp_path)
+    before = _tree_hashes(dest)
+    with pytest.raises(PackageLeakError, match="symlink"):
+        export_package(staging, dest)
+    assert _tree_hashes(dest) == before
+    assert "PRIVATE CONTENT" not in " ".join(
+        p.read_text(errors="ignore") for p in dest.rglob("*") if p.is_file()
+    )
+
+
+def test_allowed_head_module_symlink_rejected_and_dest_unchanged(tmp_path, monkeypatch):
+    staging = _staging(tmp_path / "staging")
+    outside = tmp_path / "private_outside.py"
+    outside.write_text("# PRIVATE CONTENT\n")
+    link = staging / "cases" / CASE_ID / "head" / "mod.py"
+    _symlink_or_patch(monkeypatch, outside, link)
+    dest = _dest_with_sentinel(tmp_path)
+    before = _tree_hashes(dest)
+    with pytest.raises(PackageLeakError, match="symlink"):
+        validate_package_tree(staging)
+        export_package(staging, dest)
+    assert _tree_hashes(dest) == before
+
+
+def test_symlinked_directory_rejected_and_dest_unchanged(tmp_path, monkeypatch):
+    staging = _staging(tmp_path / "staging")
+    outside_dir = tmp_path / "outside_head"
+    outside_dir.mkdir()
+    (outside_dir / "mod.py").write_text("# PRIVATE CONTENT\n")
+    head = staging / "cases" / CASE_ID / "head"
+    _symlink_or_patch(monkeypatch, outside_dir, head, is_dir=True)
+    dest = _dest_with_sentinel(tmp_path)
+    before = _tree_hashes(dest)
+    with pytest.raises(PackageLeakError, match="symlink"):
+        export_package(staging, dest)
+    assert _tree_hashes(dest) == before
+    assert "PRIVATE CONTENT" not in " ".join(
+        p.read_text(errors="ignore") for p in dest.rglob("*") if p.is_file()
+    )
+
+
 def test_diff_generation_deterministic_and_stable():
     a = "x = 1\n"
     b = "x = 2\n"
