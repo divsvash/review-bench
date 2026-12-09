@@ -23,6 +23,8 @@ capabilities are assumed.
 ## Evidence to capture (fill in only from a real run)
 
 - PR URL: _pending_
+- Reviewed head SHA: _pending_ (full SHA of the PR head commit Proofline reviewed)
+- Review status: _pending_
 - Review identifier/link: _pending_
 - Date (UTC): _pending_
 - Trigger method (e.g. GitHub UI / CLI / API, with tool version if known): _pending_
