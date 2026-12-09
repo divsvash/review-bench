@@ -93,5 +93,5 @@ Redundant and malformed findings never enter precision denominators.
 
 M1 evaluator core ✅ · M2 dataset (6 cases, private ground truth) ✅ ·
 M3 oracle/fixture acceptance ✅ · M4 adapters + controlled execution ✅ ·
-M5 submission readiness (reports, docs, unscored Proofline dogfood,
-walkthrough) — in progress locally, pending final review.
+M5 submission readiness (reports, docs, walkthrough) ✅ committed;
+Proofline dogfood review — still pending (see `docs/proofline-dogfood.md`).

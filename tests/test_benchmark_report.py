@@ -203,12 +203,36 @@ def test_report_rejects_adapter_version_mismatch(tmp_path):
         build_report(store, reviewer_id="rev", campaign_id="camp1")
 
 
-def test_report_rejects_wrong_reviewer_and_campaign(tmp_path):
-    store = _world(tmp_path)
-    with pytest.raises(ReportError):
-        build_report(store, reviewer_id="other", campaign_id="camp1")
-    with pytest.raises(ReportError):
-        build_report(store, reviewer_id="rev", campaign_id="other_camp")
+def test_report_rejects_wrong_reviewer_identity_in_records(tmp_path):
+    # Pooled-level: requested pooled record exists (hash-valid) but its
+    # reviewer_id field disagrees — exercises the identity check itself,
+    # not the missing-record path.
+    store = _world(tmp_path / "a")
+    _rewrite(store, tmp_path / "a" / "store", "r_camp1_rev_pooled",
+             lambda r: r.update({"reviewer_id": "other"}))
+    with pytest.raises(ReportError, match="identity does not match reviewer/campaign"):
+        build_report(store, reviewer_id="rev", campaign_id="camp1")
+
+    # Case-level: a case record with a different reviewer_id is rejected.
+    store = _world(tmp_path / "b")
+    _rewrite(store, tmp_path / "b" / "store", f"r_camp1_rev_{SEEDED}",
+             lambda r: r.update({"reviewer_id": "other"}))
+    with pytest.raises(ReportError, match="identity does not match reviewer/campaign"):
+        build_report(store, reviewer_id="rev", campaign_id="camp1")
+
+
+def test_report_rejects_wrong_campaign_identity_in_records(tmp_path):
+    store = _world(tmp_path / "a")
+    _rewrite(store, tmp_path / "a" / "store", "r_camp1_rev_pooled",
+             lambda r: r.update({"campaign_id": "other_camp"}))
+    with pytest.raises(ReportError, match="identity does not match reviewer/campaign"):
+        build_report(store, reviewer_id="rev", campaign_id="camp1")
+
+    store = _world(tmp_path / "b")
+    _rewrite(store, tmp_path / "b" / "store", f"r_camp1_rev_{SEEDED}",
+             lambda r: r.update({"campaign_id": "other_camp"}))
+    with pytest.raises(ReportError, match="identity does not match reviewer/campaign"):
+        build_report(store, reviewer_id="rev", campaign_id="camp1")
 
 
 def test_report_cli_writes_file(tmp_path):
