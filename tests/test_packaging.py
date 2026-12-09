@@ -180,7 +180,6 @@ def test_allowed_head_module_symlink_rejected_and_dest_unchanged(tmp_path, monke
     dest = _dest_with_sentinel(tmp_path)
     before = _tree_hashes(dest)
     with pytest.raises(PackageLeakError, match="symlink"):
-        validate_package_tree(staging)
         export_package(staging, dest)
     assert _tree_hashes(dest) == before
 
